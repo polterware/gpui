@@ -5,8 +5,9 @@ use std::sync::{Mutex, OnceLock};
 /// contains the float2 viewport size, buffer 3 contains an array of float4 content
 /// masks, and buffer 4 contains tightly packed instance bytes. Bounds and masks are
 /// (x, y, width, height). Buffers 1, 3, and 4 are also bound to the fragment stage.
-/// Textures are bound to consecutive fragment texture slots starting at 0. The
-/// shader is responsible for applying the content mask and outputting straight alpha.
+/// Textures are bound to consecutive fragment texture slots starting at 0. The renderer
+/// clips each batch to the content-mask rectangle, so the shader is only responsible for
+/// finer clipping (such as rounded or soft masks) and for outputting straight alpha.
 #[derive(Clone, Debug)]
 pub struct ShaderDesc {
     /// Diagnostic name.

@@ -667,12 +667,6 @@ impl MetalRenderer {
         {
             return true;
         }
-        let bounds: Vec<_> = items.iter().map(|item| item.bounds).collect();
-        let masks: Vec<_> = items.iter().map(|item| item.content_mask.bounds).collect();
-        let bytes: Vec<u8> = items
-            .iter()
-            .flat_map(|item| item.instance.iter().copied())
-            .collect();
         let make_buffer = |ptr: *const c_void, len: usize| {
             self.device.new_buffer_with_data(
                 ptr,
@@ -680,37 +674,62 @@ impl MetalRenderer {
                 MTLResourceOptions::StorageModeManaged,
             )
         };
-        let bounds_buffer = make_buffer(
-            bounds.as_ptr().cast(),
-            std::mem::size_of_val(bounds.as_slice()),
-        );
-        let mask_buffer = make_buffer(
-            masks.as_ptr().cast(),
-            std::mem::size_of_val(masks.as_slice()),
-        );
-        let data_buffer = if bytes.is_empty() {
-            self.device
-                .new_buffer(1, MTLResourceOptions::StorageModeManaged)
-        } else {
-            make_buffer(bytes.as_ptr().cast(), bytes.len())
-        };
+        let viewport_size = [viewport.width.0 as f32, viewport.height.0 as f32];
         encoder.set_render_pipeline_state(pipeline);
         encoder.set_vertex_buffer(0, Some(&self.unit_vertices), 0);
-        for (slot, buffer) in [(1, &bounds_buffer), (3, &mask_buffer), (4, &data_buffer)] {
-            encoder.set_vertex_buffer(slot, Some(buffer), 0);
-            encoder.set_fragment_buffer(slot, Some(buffer), 0);
+        encoder.set_vertex_bytes(2, 8, viewport_size.as_ptr().cast());
+
+        for chunk in items.chunk_by(|a, b| a.content_mask == b.content_mask) {
+            let Some(scissor) = mask_scissor(&chunk[0].content_mask.bounds, viewport) else {
+                continue;
+            };
+
+            let bounds: Vec<_> = chunk.iter().map(|item| item.bounds).collect();
+            let masks: Vec<_> = chunk.iter().map(|item| item.content_mask.bounds).collect();
+            let bytes: Vec<u8> = chunk
+                .iter()
+                .flat_map(|item| item.instance.iter().copied())
+                .collect();
+            let bounds_buffer = make_buffer(
+                bounds.as_ptr().cast(),
+                std::mem::size_of_val(bounds.as_slice()),
+            );
+            let mask_buffer = make_buffer(
+                masks.as_ptr().cast(),
+                std::mem::size_of_val(masks.as_slice()),
+            );
+            let data_buffer = if bytes.is_empty() {
+                self.device
+                    .new_buffer(1, MTLResourceOptions::StorageModeManaged)
+            } else {
+                make_buffer(bytes.as_ptr().cast(), bytes.len())
+            };
+            for (slot, buffer) in [(1, &bounds_buffer), (3, &mask_buffer), (4, &data_buffer)] {
+                encoder.set_vertex_buffer(slot, Some(buffer), 0);
+                encoder.set_fragment_buffer(slot, Some(buffer), 0);
+            }
+            for (slot, id) in chunk[0].textures.iter().enumerate() {
+                encoder.set_fragment_texture(
+                    slot as u64,
+                    self.custom_textures.get(id).map(|texture| &**texture),
+                );
+            }
+            encoder.set_scissor_rect(scissor);
+            encoder.draw_primitives_instanced(
+                metal::MTLPrimitiveType::Triangle,
+                0,
+                6,
+                chunk.len() as u64,
+            );
         }
-        let viewport = [viewport.width.0 as f32, viewport.height.0 as f32];
-        encoder.set_vertex_bytes(2, 8, viewport.as_ptr().cast());
-        for (slot, id) in first.textures.iter().enumerate() {
-            encoder.set_fragment_texture(slot as u64, self.custom_textures.get(id).map(|t| &**t));
-        }
-        encoder.draw_primitives_instanced(
-            metal::MTLPrimitiveType::Triangle,
-            0,
-            6,
-            items.len() as u64,
-        );
+
+        // Restore the full drawable scissor so later primitives are unaffected.
+        encoder.set_scissor_rect(metal::MTLScissorRect {
+            x: 0,
+            y: 0,
+            width: viewport.width.0.max(0) as u64,
+            height: viewport.height.0.max(0) as u64,
+        });
         true
     }
 
@@ -1321,6 +1340,31 @@ impl MetalRenderer {
         }
         true
     }
+}
+
+fn mask_scissor(
+    mask: &Bounds<ScaledPixels>,
+    viewport: Size<DevicePixels>,
+) -> Option<metal::MTLScissorRect> {
+    let viewport_width = viewport.width.0.max(0) as f32;
+    let viewport_height = viewport.height.0.max(0) as f32;
+    let left = mask.origin.x.0.max(0.).floor();
+    let top = mask.origin.y.0.max(0.).floor();
+    let right = (mask.origin.x.0 + mask.size.width.0)
+        .min(viewport_width)
+        .ceil();
+    let bottom = (mask.origin.y.0 + mask.size.height.0)
+        .min(viewport_height)
+        .ceil();
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(metal::MTLScissorRect {
+        x: left as u64,
+        y: top as u64,
+        width: (right - left) as u64,
+        height: (bottom - top) as u64,
+    })
 }
 
 fn new_command_encoder<'a>(

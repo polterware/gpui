@@ -435,6 +435,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                         (item.order, batch_kind) < max_order_and_kind
                             && item.shader == first.shader
                             && item.textures == first.textures
+                            && item.content_mask == first.content_mask
                     })
                     .is_some()
                 {
@@ -927,6 +928,24 @@ mod custom_tests {
         assert!(
             matches!(batches.as_slice(), [PrimitiveBatch::Custom(a), PrimitiveBatch::Quads(_), PrimitiveBatch::Custom(b), PrimitiveBatch::Custom(c)] if a.len() == 2 && b.len() == 1 && c.len() == 1)
         );
+    }
+    #[test]
+    fn custom_content_mask_change_splits_batch() {
+        let mut scene = Scene::default();
+        let mask_a = rect(0., 0., 100., 100.);
+        let mask_b = rect(10., 10., 50., 50.);
+        scene.insert_primitive(custom(0, 1, mask_a));
+        scene.insert_primitive(custom(0, 1, mask_a));
+        scene.insert_primitive(custom(0, 1, mask_b));
+        scene.finish();
+        let batches: Vec<_> = scene.batches().collect();
+        assert!(
+            matches!(batches.as_slice(), [PrimitiveBatch::Custom(a), PrimitiveBatch::Custom(b)] if a.len() == 2 && b.len() == 1)
+        );
+        if let [PrimitiveBatch::Custom(a), PrimitiveBatch::Custom(b)] = batches.as_slice() {
+            assert_eq!(a[0].content_mask.bounds, mask_a);
+            assert_eq!(b[0].content_mask.bounds, mask_b);
+        }
     }
     #[test]
     fn custom_content_mask_culls_and_is_retained() {
