@@ -497,6 +497,26 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+    fn supports_custom_shaders(&self) -> bool {
+        false
+    }
+    fn create_custom_texture(
+        &self,
+        _width: u32,
+        _height: u32,
+        _data: &[u8],
+    ) -> crate::CustomTextureId {
+        crate::CustomTextureId(0)
+    }
+    fn update_custom_texture(
+        &self,
+        _id: crate::CustomTextureId,
+        _width: u32,
+        _height: u32,
+        _data: &[u8],
+    ) {
+    }
+    fn drop_custom_texture(&self, _id: crate::CustomTextureId) {}
     fn draw(&self, scene: &Scene);
     fn completed_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;

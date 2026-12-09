@@ -117,6 +117,9 @@ pub(crate) struct MetalRenderer {
     path_intermediate_texture: Option<metal::Texture>,
     path_intermediate_msaa_texture: Option<metal::Texture>,
     path_sample_count: u32,
+    custom_pipelines:
+        std::collections::HashMap<crate::ShaderId, Option<metal::RenderPipelineState>>,
+    custom_textures: std::collections::HashMap<crate::CustomTextureId, metal::Texture>,
 }
 
 #[repr(C)]
@@ -274,6 +277,8 @@ impl MetalRenderer {
             path_intermediate_texture: None,
             path_intermediate_msaa_texture: None,
             path_sample_count: PATH_SAMPLE_COUNT,
+            custom_pipelines: Default::default(),
+            custom_textures: Default::default(),
         }
     }
 
@@ -515,6 +520,9 @@ impl MetalRenderer {
                     viewport_size,
                     command_encoder,
                 ),
+                PrimitiveBatch::Custom(items) => {
+                    self.draw_custom(items, viewport_size, command_encoder)
+                }
                 PrimitiveBatch::Surfaces(surfaces) => self.draw_surfaces(
                     surfaces,
                     instance_buffer,
@@ -545,6 +553,184 @@ impl MetalRenderer {
             length: instance_offset as NSUInteger,
         });
         Ok(command_buffer.to_owned())
+    }
+
+    pub fn create_custom_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> crate::CustomTextureId {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = crate::CustomTextureId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.update_custom_texture(id, width, height, data);
+        id
+    }
+
+    pub fn update_custom_texture(
+        &mut self,
+        id: crate::CustomTextureId,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) {
+        if width == 0
+            || height == 0
+            || (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|x| x.checked_mul(4))
+                != Some(data.len())
+        {
+            log::error!("invalid custom texture dimensions or data");
+            return;
+        }
+        let desc = metal::TextureDescriptor::new();
+        desc.set_width(width as u64);
+        desc.set_height(height as u64);
+        desc.set_pixel_format(MTLPixelFormat::RGBA8Unorm);
+        desc.set_usage(metal::MTLTextureUsage::ShaderRead);
+        let texture = self.device.new_texture(&desc);
+        texture.replace_region(
+            metal::MTLRegion::new_2d(0, 0, width as u64, height as u64),
+            0,
+            data.as_ptr().cast(),
+            width as u64 * 4,
+        );
+        self.custom_textures.insert(id, texture);
+    }
+
+    pub fn drop_custom_texture(&mut self, id: crate::CustomTextureId) {
+        self.custom_textures.remove(&id);
+    }
+
+    fn draw_custom(
+        &mut self,
+        items: &[crate::CustomPrimitive],
+        viewport: Size<DevicePixels>,
+        encoder: &metal::RenderCommandEncoderRef,
+    ) -> bool {
+        let Some(first) = items.first() else {
+            return true;
+        };
+        let Some(desc) = crate::custom_shader::shader_desc(first.shader) else {
+            return true;
+        };
+        let pipeline = self
+            .custom_pipelines
+            .entry(first.shader)
+            .or_insert_with(|| {
+                let result = (|| -> Result<metal::RenderPipelineState, String> {
+                    let library = self
+                        .device
+                        .new_library_with_source(&desc.source, &metal::CompileOptions::new())?;
+                    let vertex = library.get_function(&desc.vertex_function, None)?;
+                    let fragment = library.get_function(&desc.fragment_function, None)?;
+                    let pipeline = metal::RenderPipelineDescriptor::new();
+                    pipeline.set_label(&desc.name);
+                    pipeline.set_vertex_function(Some(&vertex));
+                    pipeline.set_fragment_function(Some(&fragment));
+                    let color = pipeline.color_attachments().object_at(0).unwrap();
+                    color.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+                    color.set_blending_enabled(true);
+                    color.set_source_rgb_blend_factor(metal::MTLBlendFactor::SourceAlpha);
+                    color.set_source_alpha_blend_factor(metal::MTLBlendFactor::One);
+                    color.set_destination_rgb_blend_factor(
+                        metal::MTLBlendFactor::OneMinusSourceAlpha,
+                    );
+                    color.set_destination_alpha_blend_factor(
+                        metal::MTLBlendFactor::OneMinusSourceAlpha,
+                    );
+                    self.device.new_render_pipeline_state(&pipeline)
+                })();
+                match result {
+                    Ok(pipeline) => Some(pipeline),
+                    Err(err) => {
+                        log::error!("custom shader {}: {}", desc.name, err);
+                        None
+                    }
+                }
+            });
+        let Some(pipeline) = pipeline else {
+            return true;
+        };
+        if items
+            .iter()
+            .any(|item| item.instance.len() != desc.instance_size)
+        {
+            log::error!("custom shader {}: invalid instance size", desc.name);
+            return true;
+        }
+        if first
+            .textures
+            .iter()
+            .any(|id| !self.custom_textures.contains_key(id))
+        {
+            return true;
+        }
+        let make_buffer = |ptr: *const c_void, len: usize| {
+            self.device.new_buffer_with_data(
+                ptr,
+                len.max(1) as u64,
+                MTLResourceOptions::StorageModeManaged,
+            )
+        };
+        let viewport_size = [viewport.width.0 as f32, viewport.height.0 as f32];
+        encoder.set_render_pipeline_state(pipeline);
+        encoder.set_vertex_buffer(0, Some(&self.unit_vertices), 0);
+        encoder.set_vertex_bytes(2, 8, viewport_size.as_ptr().cast());
+
+        for chunk in items.chunk_by(|a, b| a.content_mask == b.content_mask) {
+            let Some(scissor) = mask_scissor(&chunk[0].content_mask.bounds, viewport) else {
+                continue;
+            };
+
+            let bounds: Vec<_> = chunk.iter().map(|item| item.bounds).collect();
+            let masks: Vec<_> = chunk.iter().map(|item| item.content_mask.bounds).collect();
+            let bytes: Vec<u8> = chunk
+                .iter()
+                .flat_map(|item| item.instance.iter().copied())
+                .collect();
+            let bounds_buffer = make_buffer(
+                bounds.as_ptr().cast(),
+                std::mem::size_of_val(bounds.as_slice()),
+            );
+            let mask_buffer = make_buffer(
+                masks.as_ptr().cast(),
+                std::mem::size_of_val(masks.as_slice()),
+            );
+            let data_buffer = if bytes.is_empty() {
+                self.device
+                    .new_buffer(1, MTLResourceOptions::StorageModeManaged)
+            } else {
+                make_buffer(bytes.as_ptr().cast(), bytes.len())
+            };
+            for (slot, buffer) in [(1, &bounds_buffer), (3, &mask_buffer), (4, &data_buffer)] {
+                encoder.set_vertex_buffer(slot, Some(buffer), 0);
+                encoder.set_fragment_buffer(slot, Some(buffer), 0);
+            }
+            for (slot, id) in chunk[0].textures.iter().enumerate() {
+                encoder.set_fragment_texture(
+                    slot as u64,
+                    self.custom_textures.get(id).map(|texture| &**texture),
+                );
+            }
+            encoder.set_scissor_rect(scissor);
+            encoder.draw_primitives_instanced(
+                metal::MTLPrimitiveType::Triangle,
+                0,
+                6,
+                chunk.len() as u64,
+            );
+        }
+
+        // Restore the full drawable scissor so later primitives are unaffected.
+        encoder.set_scissor_rect(metal::MTLScissorRect {
+            x: 0,
+            y: 0,
+            width: viewport.width.0.max(0) as u64,
+            height: viewport.height.0.max(0) as u64,
+        });
+        true
     }
 
     fn draw_paths_to_intermediate(
@@ -1154,6 +1340,31 @@ impl MetalRenderer {
         }
         true
     }
+}
+
+fn mask_scissor(
+    mask: &Bounds<ScaledPixels>,
+    viewport: Size<DevicePixels>,
+) -> Option<metal::MTLScissorRect> {
+    let viewport_width = viewport.width.0.max(0) as f32;
+    let viewport_height = viewport.height.0.max(0) as f32;
+    let left = mask.origin.x.0.max(0.).floor();
+    let top = mask.origin.y.0.max(0.).floor();
+    let right = (mask.origin.x.0 + mask.size.width.0)
+        .min(viewport_width)
+        .ceil();
+    let bottom = (mask.origin.y.0 + mask.size.height.0)
+        .min(viewport_height)
+        .ceil();
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(metal::MTLScissorRect {
+        x: left as u64,
+        y: top as u64,
+        width: (right - left) as u64,
+        height: (bottom - top) as u64,
+    })
 }
 
 fn new_command_encoder<'a>(

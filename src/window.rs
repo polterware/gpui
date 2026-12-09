@@ -2854,6 +2854,64 @@ impl Window {
         });
     }
 
+    /// Whether this window's renderer supports custom shaders.
+    pub fn supports_custom_shaders(&self) -> bool {
+        self.platform_window.supports_custom_shaders()
+    }
+
+    /// Create a renderer-owned texture from premultiplied RGBA8 pixels.
+    pub fn create_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        premultiplied_rgba: &[u8],
+    ) -> crate::CustomTextureId {
+        self.platform_window
+            .create_custom_texture(width, height, premultiplied_rgba)
+    }
+
+    /// Replace the contents and dimensions of a renderer-owned texture.
+    pub fn update_texture(
+        &mut self,
+        id: crate::CustomTextureId,
+        width: u32,
+        height: u32,
+        premultiplied_rgba: &[u8],
+    ) {
+        self.platform_window
+            .update_custom_texture(id, width, height, premultiplied_rgba)
+    }
+
+    /// Release a renderer-owned texture.
+    pub fn drop_texture(&mut self, id: crate::CustomTextureId) {
+        self.platform_window.drop_custom_texture(id)
+    }
+
+    /// Paint a custom shader in the current content mask and stacking context.
+    pub fn paint_shader(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        shader: crate::ShaderId,
+        instance: &[u8],
+        textures: &[crate::CustomTextureId],
+    ) {
+        if !self.supports_custom_shaders() {
+            return;
+        }
+        self.invalidator.debug_assert_paint();
+        let scale = self.scale_factor();
+        self.next_frame
+            .scene
+            .insert_primitive(crate::CustomPrimitive {
+                order: 0,
+                bounds: bounds.scale(scale),
+                content_mask: self.content_mask().scale(scale),
+                shader,
+                instance: instance.to_vec(),
+                textures: textures.to_vec(),
+            });
+    }
+
     /// Paint the given `Path` into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.

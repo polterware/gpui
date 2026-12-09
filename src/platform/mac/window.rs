@@ -1469,6 +1469,40 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().toggle_tab_bar_callback = Some(callback);
     }
 
+    #[cfg(not(feature = "macos-blade"))]
+    fn supports_custom_shaders(&self) -> bool {
+        true
+    }
+    #[cfg(not(feature = "macos-blade"))]
+    fn create_custom_texture(
+        &self,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> crate::CustomTextureId {
+        self.0
+            .lock()
+            .renderer
+            .create_custom_texture(width, height, data)
+    }
+    #[cfg(not(feature = "macos-blade"))]
+    fn update_custom_texture(
+        &self,
+        id: crate::CustomTextureId,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) {
+        self.0
+            .lock()
+            .renderer
+            .update_custom_texture(id, width, height, data);
+    }
+    #[cfg(not(feature = "macos-blade"))]
+    fn drop_custom_texture(&self, id: crate::CustomTextureId) {
+        self.0.lock().renderer.drop_custom_texture(id);
+    }
+
     fn draw(&self, scene: &crate::Scene) {
         let mut this = self.0.lock();
         this.renderer.draw(scene);
