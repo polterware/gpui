@@ -32,6 +32,7 @@ pub(crate) struct Scene {
     pub(crate) monochrome_sprites: Vec<MonochromeSprite>,
     pub(crate) polychrome_sprites: Vec<PolychromeSprite>,
     pub(crate) surfaces: Vec<PaintSurface>,
+    pub(crate) custom: Vec<CustomPrimitive>,
 }
 
 impl Scene {
@@ -46,6 +47,7 @@ impl Scene {
         self.monochrome_sprites.clear();
         self.polychrome_sprites.clear();
         self.surfaces.clear();
+        self.custom.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -105,6 +107,10 @@ impl Scene {
                 sprite.order = order;
                 self.polychrome_sprites.push(sprite.clone());
             }
+            Primitive::Custom(custom) => {
+                custom.order = order;
+                self.custom.push(custom.clone());
+            }
             Primitive::Surface(surface) => {
                 surface.order = order;
                 self.surfaces.push(surface.clone());
@@ -134,6 +140,7 @@ impl Scene {
         self.polychrome_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
         self.surfaces.sort_by_key(|surface| surface.order);
+        self.custom.sort_by_key(|custom| custom.order);
     }
 
     #[cfg_attr(
@@ -163,6 +170,9 @@ impl Scene {
             polychrome_sprites: &self.polychrome_sprites,
             polychrome_sprites_start: 0,
             polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
+            custom: &self.custom,
+            custom_start: 0,
+            custom_iter: self.custom.iter().peekable(),
             surfaces: &self.surfaces,
             surfaces_start: 0,
             surfaces_iter: self.surfaces.iter().peekable(),
@@ -187,6 +197,7 @@ pub(crate) enum PrimitiveKind {
     MonochromeSprite,
     PolychromeSprite,
     Surface,
+    Custom,
 }
 
 pub(crate) enum PaintOperation {
@@ -204,6 +215,7 @@ pub(crate) enum Primitive {
     MonochromeSprite(MonochromeSprite),
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
+    Custom(CustomPrimitive),
 }
 
 impl Primitive {
@@ -216,6 +228,7 @@ impl Primitive {
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
+            Primitive::Custom(custom) => &custom.bounds,
         }
     }
 
@@ -228,6 +241,7 @@ impl Primitive {
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
+            Primitive::Custom(custom) => &custom.content_mask,
         }
     }
 }
@@ -258,6 +272,9 @@ struct BatchIterator<'a> {
     polychrome_sprites: &'a [PolychromeSprite],
     polychrome_sprites_start: usize,
     polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
+    custom: &'a [CustomPrimitive],
+    custom_start: usize,
+    custom_iter: Peekable<slice::Iter<'a, CustomPrimitive>>,
     surfaces: &'a [PaintSurface],
     surfaces_start: usize,
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
@@ -285,6 +302,10 @@ impl<'a> Iterator for BatchIterator<'a> {
             (
                 self.polychrome_sprites_iter.peek().map(|s| s.order),
                 PrimitiveKind::PolychromeSprite,
+            ),
+            (
+                self.custom_iter.peek().map(|s| s.order),
+                PrimitiveKind::Custom,
             ),
             (
                 self.surfaces_iter.peek().map(|s| s.order),
@@ -404,6 +425,24 @@ impl<'a> Iterator for BatchIterator<'a> {
                     sprites: &self.polychrome_sprites[sprites_start..sprites_end],
                 })
             }
+            PrimitiveKind::Custom => {
+                let start = self.custom_start;
+                let first = self.custom_iter.next().unwrap();
+                let mut end = start + 1;
+                while self
+                    .custom_iter
+                    .next_if(|item| {
+                        (item.order, batch_kind) < max_order_and_kind
+                            && item.shader == first.shader
+                            && item.textures == first.textures
+                    })
+                    .is_some()
+                {
+                    end += 1;
+                }
+                self.custom_start = end;
+                Some(PrimitiveBatch::Custom(&self.custom[start..end]))
+            }
             PrimitiveKind::Surface => {
                 let surfaces_start = self.surfaces_start;
                 let mut surfaces_end = surfaces_start + 1;
@@ -446,6 +485,7 @@ pub(crate) enum PrimitiveBatch<'a> {
         sprites: &'a [PolychromeSprite],
     },
     Surfaces(&'a [PaintSurface]),
+    Custom(&'a [CustomPrimitive]),
 }
 
 #[derive(Default, Debug, Clone)]
@@ -829,5 +869,72 @@ impl PathVertex<Pixels> {
             st_position: self.st_position,
             content_mask: self.content_mask.scale(factor),
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CustomPrimitive {
+    pub order: DrawOrder,
+    pub bounds: Bounds<ScaledPixels>,
+    pub content_mask: ContentMask<ScaledPixels>,
+    pub shader: crate::ShaderId,
+    pub instance: Vec<u8>,
+    pub textures: Vec<crate::CustomTextureId>,
+}
+
+impl From<CustomPrimitive> for Primitive {
+    fn from(value: CustomPrimitive) -> Self {
+        Self::Custom(value)
+    }
+}
+
+#[cfg(test)]
+mod custom_tests {
+    use super::*;
+    use crate::{CustomTextureId, ShaderId, size};
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(w), ScaledPixels(h)),
+        }
+    }
+    fn custom(shader: usize, texture: u64, mask: Bounds<ScaledPixels>) -> CustomPrimitive {
+        CustomPrimitive {
+            order: 0,
+            bounds: rect(0., 0., 20., 20.),
+            content_mask: ContentMask { bounds: mask },
+            shader: ShaderId(shader),
+            instance: vec![],
+            textures: vec![CustomTextureId(texture)],
+        }
+    }
+    #[test]
+    fn custom_batching_and_interleaving() {
+        let mut scene = Scene::default();
+        let mask = rect(0., 0., 100., 100.);
+        scene.insert_primitive(custom(0, 1, mask));
+        scene.insert_primitive(custom(0, 1, mask));
+        scene.insert_primitive(Quad {
+            bounds: rect(0., 0., 20., 20.),
+            content_mask: ContentMask { bounds: mask },
+            ..Default::default()
+        });
+        scene.insert_primitive(custom(0, 1, mask));
+        scene.insert_primitive(custom(1, 1, mask));
+        scene.finish();
+        let batches: Vec<_> = scene.batches().collect();
+        assert!(
+            matches!(batches.as_slice(), [PrimitiveBatch::Custom(a), PrimitiveBatch::Quads(_), PrimitiveBatch::Custom(b), PrimitiveBatch::Custom(c)] if a.len() == 2 && b.len() == 1 && c.len() == 1)
+        );
+    }
+    #[test]
+    fn custom_content_mask_culls_and_is_retained() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(custom(0, 0, rect(30., 30., 1., 1.)));
+        let mask = rect(5., 5., 5., 5.);
+        scene.insert_primitive(custom(0, 0, mask));
+        assert_eq!(scene.custom.len(), 1);
+        assert_eq!(scene.custom[0].content_mask.bounds, mask);
     }
 }
