@@ -1499,6 +1499,21 @@ impl PlatformWindow for MacWindow {
             .update_custom_texture(id, width, height, data);
     }
     #[cfg(not(feature = "macos-blade"))]
+    fn update_custom_texture_region(
+        &self,
+        id: crate::CustomTextureId,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) {
+        self.0
+            .lock()
+            .renderer
+            .update_custom_texture_region(id, x, y, width, height, data);
+    }
+    #[cfg(not(feature = "macos-blade"))]
     fn drop_custom_texture(&self, id: crate::CustomTextureId) {
         self.0.lock().renderer.drop_custom_texture(id);
     }

@@ -7242,10 +7242,6 @@ name = "bot-avatar"
 version = "0.1.0"
 
 [[patch.unused]]
-name = "gpui"
-version = "0.2.2"
-
-[[patch.unused]]
 name = "polterware-assets"
 version = "0.1.0"
 
@@ -7268,3 +7264,7 @@ version = "0.1.0"
 [[patch.unused]]
 name = "polterware-window"
 version = "0.1.0"
+
+[[patch.unused]]
+name = "gpui"
+version = "0.2.2"

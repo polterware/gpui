@@ -23,10 +23,10 @@ pub struct ShaderDesc {
 }
 
 /// A registered shader program.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ShaderId(pub(crate) usize);
 /// A texture owned by one window's renderer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct CustomTextureId(pub(crate) u64);
 
 static SHADERS: OnceLock<Mutex<Vec<ShaderDesc>>> = OnceLock::new();

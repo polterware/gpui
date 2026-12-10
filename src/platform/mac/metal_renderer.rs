@@ -38,6 +38,27 @@ const SHADERS_SOURCE_FILE: &str = include_str!(concat!(env!("OUT_DIR"), "/stitch
 // https://developer.apple.com/documentation/metal/mtldevice/1433355-supportstexturesamplecount
 const PATH_SAMPLE_COUNT: u32 = 4;
 
+/// Metal draw calls submitted so far. `GPUI_DRAW_CALLS` prints the per-frame count.
+static DRAW_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DRAW_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn record_draw_call() {
+    DRAW_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// When `GPUI_DRAW_CALLS` is set, print one line every 30 frames with the number of Metal draw
+/// calls that frame submitted. It is a diagnostic for batching, not part of the render path.
+fn report_draw_calls(start: u64) {
+    if std::env::var_os("GPUI_DRAW_CALLS").is_none() {
+        return;
+    }
+    let total = DRAW_CALLS.load(std::sync::atomic::Ordering::Relaxed) - start;
+    let frame = DRAW_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if frame % 30 == 0 {
+        println!("gpui draw calls: frame={frame} calls={total}");
+    }
+}
+
 pub type Context = Arc<Mutex<InstanceBufferPool>>;
 pub type Renderer = MetalRenderer;
 
@@ -430,6 +451,7 @@ impl MetalRenderer {
     ) -> Result<metal::CommandBuffer> {
         let command_queue = self.command_queue.clone();
         let command_buffer = command_queue.new_command_buffer();
+        let draw_calls_start = DRAW_CALLS.load(std::sync::atomic::Ordering::Relaxed);
         let alpha = if self.layer.is_opaque() { 1. } else { 0. };
         let mut instance_offset = 0;
 
@@ -552,6 +574,7 @@ impl MetalRenderer {
             location: 0,
             length: instance_offset as NSUInteger,
         });
+        report_draw_calls(draw_calls_start);
         Ok(command_buffer.to_owned())
     }
 
@@ -597,6 +620,40 @@ impl MetalRenderer {
             width as u64 * 4,
         );
         self.custom_textures.insert(id, texture);
+    }
+
+    /// Replace one rectangle of a custom texture, whose texels `x..x + width` and
+    /// `y..y + height` are stored in `data` as tightly packed RGBA8 rows.
+    pub fn update_custom_texture_region(
+        &mut self,
+        id: crate::CustomTextureId,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) {
+        let Some(texture) = self.custom_textures.get(&id) else {
+            log::error!("custom texture {id:?} is not in this renderer");
+            return;
+        };
+        let (texture_width, texture_height) = (texture.width(), texture.height());
+        let fits = u64::from(x) + u64::from(width) <= texture_width
+            && u64::from(y) + u64::from(height) <= texture_height;
+        let has_bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|texels| texels.checked_mul(4))
+            == Some(data.len());
+        if width == 0 || height == 0 || !fits || !has_bytes {
+            log::error!("invalid custom texture region or data");
+            return;
+        }
+        texture.replace_region(
+            metal::MTLRegion::new_2d(x as u64, y as u64, width as u64, height as u64),
+            0,
+            data.as_ptr().cast(),
+            width as u64 * 4,
+        );
     }
 
     pub fn drop_custom_texture(&mut self, id: crate::CustomTextureId) {
@@ -715,6 +772,7 @@ impl MetalRenderer {
                 );
             }
             encoder.set_scissor_rect(scissor);
+            record_draw_call();
             encoder.draw_primitives_instanced(
                 metal::MTLPrimitiveType::Triangle,
                 0,
@@ -808,6 +866,7 @@ impl MetalRenderer {
                 vertices_bytes_len,
             );
         }
+        record_draw_call();
         command_encoder.draw_primitives(
             metal::MTLPrimitiveType::Triangle,
             0,
@@ -872,6 +931,8 @@ impl MetalRenderer {
             );
         }
 
+        record_draw_call();
+
         command_encoder.draw_primitives_instanced(
             metal::MTLPrimitiveType::Triangle,
             0,
@@ -930,6 +991,8 @@ impl MetalRenderer {
         unsafe {
             ptr::copy_nonoverlapping(quads.as_ptr() as *const u8, buffer_contents, quad_bytes_len);
         }
+
+        record_draw_call();
 
         command_encoder.draw_primitives_instanced(
             metal::MTLPrimitiveType::Triangle,
@@ -1020,6 +1083,8 @@ impl MetalRenderer {
             );
         }
 
+        record_draw_call();
+
         command_encoder.draw_primitives_instanced(
             metal::MTLPrimitiveType::Triangle,
             0,
@@ -1083,6 +1148,8 @@ impl MetalRenderer {
                 underline_bytes_len,
             );
         }
+
+        record_draw_call();
 
         command_encoder.draw_primitives_instanced(
             metal::MTLPrimitiveType::Triangle,
@@ -1158,6 +1225,8 @@ impl MetalRenderer {
             );
         }
 
+        record_draw_call();
+
         command_encoder.draw_primitives_instanced(
             metal::MTLPrimitiveType::Triangle,
             0,
@@ -1231,6 +1300,8 @@ impl MetalRenderer {
                 sprite_bytes_len,
             );
         }
+
+        record_draw_call();
 
         command_encoder.draw_primitives_instanced(
             metal::MTLPrimitiveType::Triangle,
@@ -1334,6 +1405,8 @@ impl MetalRenderer {
                     },
                 );
             }
+
+            record_draw_call();
 
             command_encoder.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 6);
             *instance_offset = next_offset;

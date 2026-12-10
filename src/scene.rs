@@ -140,7 +140,13 @@ impl Scene {
         self.polychrome_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
         self.surfaces.sort_by_key(|surface| surface.order);
-        self.custom.sort_by_key(|custom| custom.order);
+        // Custom primitives with the same draw order do not overlap (an order is only shared by
+        // primitives whose bounds never meet), so their relative order is free. Grouping them by
+        // shader and texture set lets the renderer submit every run as one instanced draw even
+        // when another shader's primitives were painted between them.
+        self.custom.sort_by(|a, b| {
+            (a.order, a.shader, &a.textures).cmp(&(b.order, b.shader, &b.textures))
+        });
     }
 
     #[cfg_attr(
@@ -910,6 +916,18 @@ mod custom_tests {
             textures: vec![CustomTextureId(texture)],
         }
     }
+    /// A custom primitive at `x`, `20` wide, so its bounds never meet the other helpers'.
+    fn custom_at(
+        shader: usize,
+        texture: u64,
+        mask: Bounds<ScaledPixels>,
+        x: f32,
+    ) -> CustomPrimitive {
+        CustomPrimitive {
+            bounds: rect(x, 0., 20., 20.),
+            ..custom(shader, texture, mask)
+        }
+    }
     #[test]
     fn custom_batching_and_interleaving() {
         let mut scene = Scene::default();
@@ -955,5 +973,64 @@ mod custom_tests {
         scene.insert_primitive(custom(0, 0, mask));
         assert_eq!(scene.custom.len(), 1);
         assert_eq!(scene.custom[0].content_mask.bounds, mask);
+    }
+
+    /// Non-overlapping primitives share an order. Within that order, a primitive painted
+    /// between two others with the same shader and textures must not split their batch.
+    #[test]
+    fn custom_batches_group_by_shader_and_textures_within_one_order() {
+        let mut scene = Scene::default();
+        let mask = rect(0., 0., 100., 100.);
+        scene.insert_primitive(custom_at(0, 1, mask, 0.));
+        scene.insert_primitive(custom_at(1, 1, mask, 20.));
+        scene.insert_primitive(custom_at(0, 1, mask, 40.));
+        scene.insert_primitive(custom_at(1, 1, mask, 60.));
+        scene.insert_primitive(custom_at(0, 2, mask, 80.));
+        scene.finish();
+        assert!(scene.custom.iter().all(|custom| custom.order == 1));
+
+        let batches: Vec<_> = scene.batches().collect();
+        assert!(
+            matches!(batches.as_slice(), [PrimitiveBatch::Custom(a), PrimitiveBatch::Custom(b), PrimitiveBatch::Custom(c)]
+                if a.len() == 2 && b.len() == 1 && c.len() == 2),
+            "got {} batches",
+            batches.len()
+        );
+        if let [
+            PrimitiveBatch::Custom(a),
+            PrimitiveBatch::Custom(b),
+            PrimitiveBatch::Custom(c),
+        ] = batches.as_slice()
+        {
+            assert_eq!(a[0].shader, ShaderId(0));
+            assert_eq!(a[0].textures, vec![CustomTextureId(1)]);
+            assert_eq!(b[0].textures, vec![CustomTextureId(2)]);
+            assert_eq!(c[0].shader, ShaderId(1));
+        }
+    }
+
+    /// Grouping custom primitives never moves one across a different primitive kind (or another
+    /// custom primitive that overlaps it, which takes a different order).
+    #[test]
+    fn custom_batches_do_not_cross_other_primitives() {
+        let mut scene = Scene::default();
+        let mask = rect(0., 0., 100., 100.);
+        scene.insert_primitive(custom_at(0, 1, mask, 0.));
+        scene.insert_primitive(Quad {
+            bounds: rect(0., 0., 20., 20.),
+            content_mask: ContentMask { bounds: mask },
+            ..Default::default()
+        });
+        scene.insert_primitive(custom_at(0, 1, mask, 10.));
+        scene.finish();
+        assert!(scene.custom[0].order < scene.custom[1].order);
+
+        let batches: Vec<_> = scene.batches().collect();
+        assert!(
+            matches!(batches.as_slice(), [PrimitiveBatch::Custom(a), PrimitiveBatch::Quads(_), PrimitiveBatch::Custom(b)]
+                if a.len() == 1 && b.len() == 1),
+            "got {} batches",
+            batches.len()
+        );
     }
 }
