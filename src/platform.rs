@@ -516,6 +516,18 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         _data: &[u8],
     ) {
     }
+    /// Replace one rectangle of a renderer-owned texture. `data` is tightly packed rows of
+    /// `width` RGBA8 texels, `x` and `y` in texels from the texture's top-left.
+    fn update_custom_texture_region(
+        &self,
+        _id: crate::CustomTextureId,
+        _x: u32,
+        _y: u32,
+        _width: u32,
+        _height: u32,
+        _data: &[u8],
+    ) {
+    }
     fn drop_custom_texture(&self, _id: crate::CustomTextureId) {}
     fn draw(&self, scene: &Scene);
     fn completed_frame(&self) {}

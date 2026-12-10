@@ -843,6 +843,10 @@ pub struct Window {
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
+    /// Counts the frames this window has built. It is stable for a whole paint pass and changes
+    /// once per [`Window::draw`], so a cache can tell whether a resource it owns was already
+    /// referenced by the frame being painted.
+    pub(crate) frame_id: u64,
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
@@ -1226,6 +1230,7 @@ impl Window {
             requested_autoscroll: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+            frame_id: 0,
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
@@ -1816,6 +1821,13 @@ impl Window {
         self.scale_factor
     }
 
+    /// The frame this window is building. It changes once per [`Window::draw`] and stays the
+    /// same for the whole paint pass, so a per-window cache can tell whether an item it owns was
+    /// already painted into the frame that is being built.
+    pub fn frame_id(&self) -> u64 {
+        self.frame_id
+    }
+
     /// The size of an em for the base font of the application. Adjusting this value allows the
     /// UI to scale, just like zooming a web page.
     pub fn rem_size(&self) -> Pixels {
@@ -1912,6 +1924,7 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.frame_id = self.frame_id.wrapping_add(1);
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -2880,6 +2893,27 @@ impl Window {
     ) {
         self.platform_window
             .update_custom_texture(id, width, height, premultiplied_rgba)
+    }
+
+    /// Replace one rectangle of a renderer-owned texture, for a texture that is packed with
+    /// other images. `data` is tightly packed rows of `width` premultiplied RGBA8 texels.
+    pub fn update_texture_region(
+        &mut self,
+        id: crate::CustomTextureId,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        premultiplied_rgba: &[u8],
+    ) {
+        self.platform_window.update_custom_texture_region(
+            id,
+            x,
+            y,
+            width,
+            height,
+            premultiplied_rgba,
+        )
     }
 
     /// Release a renderer-owned texture.
