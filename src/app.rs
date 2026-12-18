@@ -179,6 +179,8 @@ impl Application {
         let platform = self.0.borrow().platform.clone();
         platform.run(Box::new(move || {
             let cx = &mut *this.borrow_mut();
+            // Before the app opens anything, so a patch that arrives early has somewhere to land.
+            crate::hot::init(cx);
             on_finish_launching(cx);
         }));
     }

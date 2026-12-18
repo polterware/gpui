@@ -359,7 +359,9 @@ mod any_view {
         cx: &mut App,
     ) -> AnyElement {
         let view = view.clone().downcast::<V>().unwrap();
-        view.update(cx, |view, cx| view.render(window, cx).into_any_element())
+        // Every view of every window renders through here, so this is the one place hot reload
+        // has to reach for a patched render body to draw.
+        crate::hot::call(|| view.update(cx, |view, cx| view.render(window, cx).into_any_element()))
     }
 }
 

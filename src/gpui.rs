@@ -23,6 +23,7 @@ mod elements;
 mod executor;
 mod geometry;
 mod global;
+pub mod hot;
 mod input;
 mod inspector;
 mod interactive;
